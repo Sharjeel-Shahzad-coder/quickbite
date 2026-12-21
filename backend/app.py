@@ -11,11 +11,12 @@ app = Flask(__name__)
 STATUSES = ["Placed", "Preparing", "Out for delivery", "Delivered"]
 ADMIN_KEY = os.getenv("ADMIN_KEY", "")
 
-os.makedirs("/app/logs", exist_ok=True)
+LOG_DIR = os.getenv("LOG_DIR", "/app/logs")
+os.makedirs(LOG_DIR, exist_ok=True)
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s %(levelname)s %(message)s",
-    handlers=[logging.StreamHandler(), logging.FileHandler("/app/logs/orders.log")],
+    handlers=[logging.StreamHandler(), logging.FileHandler(os.path.join(LOG_DIR, "orders.log"))],
 )
 log = logging.getLogger("quickbite")
 

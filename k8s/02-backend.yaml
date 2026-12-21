@@ -1,0 +1,50 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: api
+  namespace: quickbite
+  labels: { app: quickbite, tier: backend }
+spec:
+  replicas: 2
+  selector:
+    matchLabels: { app: quickbite, tier: backend }
+  template:
+    metadata:
+      labels: { app: quickbite, tier: backend }
+    spec:
+      containers:
+        - name: api
+          image: sharjeelch123/quickbite-api:latest
+          imagePullPolicy: Always
+          ports: [{ containerPort: 5000 }]
+          env:
+            - { name: DB_HOST, value: db }
+            - name: DB_NAME
+              valueFrom: { secretKeyRef: { name: quickbite-secrets, key: DB_NAME } }
+            - name: DB_USER
+              valueFrom: { secretKeyRef: { name: quickbite-secrets, key: DB_USER } }
+            - name: DB_PASSWORD
+              valueFrom: { secretKeyRef: { name: quickbite-secrets, key: DB_PASSWORD } }
+            - name: ADMIN_KEY
+              valueFrom: { secretKeyRef: { name: quickbite-secrets, key: ADMIN_KEY } }
+          readinessProbe:              # /health returns 503 until the DB answers
+            httpGet: { path: /health, port: 5000 }
+            initialDelaySeconds: 5
+            periodSeconds: 5
+          livenessProbe:               # TCP, so a DB outage does not restart the API
+            tcpSocket: { port: 5000 }
+            initialDelaySeconds: 15
+            periodSeconds: 10
+          resources:
+            requests: { cpu: 100m, memory: 128Mi }
+            limits:   { cpu: 500m, memory: 256Mi }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: api
+  namespace: quickbite
+spec:
+  type: ClusterIP
+  selector: { app: quickbite, tier: backend }
+  ports: [{ port: 5000, targetPort: 5000 }]

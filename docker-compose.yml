@@ -1,6 +1,7 @@
 services:
   db:
-    image: postgres:16-alpine
+    build: ./database
+    image: sharjeelch123/quickbite-db:${TAG:-latest}
     container_name: quickbite-db
     restart: unless-stopped
     environment:
@@ -9,17 +10,16 @@ services:
       POSTGRES_PASSWORD: ${DB_PASSWORD}
     volumes:
       - pgdata:/var/lib/postgresql/data
-      - ./backend/schema.sql:/docker-entrypoint-initdb.d/schema.sql:ro
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${DB_USER} -d ${DB_NAME}"]
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U ${DB_USER} -d ${DB_NAME}"]
       interval: 5s
       timeout: 3s
       retries: 10
-    networks: [backend]
+    networks: [quickbite-net, backend]
 
   api:
     build: ./backend
-    image: quickbite-api:1.0
+    image: sharjeelch123/quickbite-api:${TAG:-latest}
     container_name: quickbite-api
     restart: unless-stopped
     environment:
@@ -38,11 +38,11 @@ services:
       interval: 10s
       timeout: 3s
       retries: 5
-    networks: [backend, frontend]
+    networks: [quickbite-net, backend, frontend]
 
   web:
     build: ./frontend
-    image: quickbite-web:1.0
+    image: sharjeelch123/quickbite-web:${TAG:-latest}
     container_name: quickbite-web
     restart: unless-stopped
     ports:
@@ -50,12 +50,14 @@ services:
     depends_on:
       api:
         condition: service_healthy
-    networks: [frontend]
+    networks: [quickbite-net, frontend]
 
 volumes:
   pgdata:
   applogs:
 
 networks:
+  quickbite-net:
+    name: quickbite-net
   backend:
   frontend:

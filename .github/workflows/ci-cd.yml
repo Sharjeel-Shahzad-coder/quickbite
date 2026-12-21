@@ -1,0 +1,174 @@
+name: QuickBite CI/CD
+
+# Trigger configuration: every push to main, every pull request to main, or manually.
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+# The Docker Hub username is not secret; keeping it as a plain value keeps the
+# image names readable in the logs (secrets are shown as ***).
+env:
+  IMAGE_PREFIX: sharjeelch123
+
+jobs:
+  # ---------------- Stage 1: Build (frontend + backend + db) ----------------
+  build:
+    name: "1. Build (frontend + backend)"
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Backend - install dependencies and compile
+        run: |
+          pip install -r backend/requirements.txt
+          python -m compileall -q backend
+      - name: Backend - build Docker image
+        run: docker build -t quickbite-api:ci backend
+      - name: Database - build Docker image
+        run: docker build -t quickbite-db:ci database
+      - name: Frontend - build Docker image
+        run: docker build -t quickbite-web:ci frontend
+      - name: Frontend - validate Nginx configuration
+        run: docker run --rm --add-host api:127.0.0.1 quickbite-web:ci nginx -t
+
+  # ---------------- Stage 2a: API tests (pytest + real PostgreSQL) ----------
+  api-tests:
+    name: "2a. Automated tests - API (pytest)"
+    needs: build
+    runs-on: ubuntu-latest
+    env:
+      DB_HOST: localhost
+      DB_NAME: quickbite
+      DB_USER: quickbite
+      DB_PASSWORD: ci_password
+      ADMIN_KEY: ci-admin-key
+      LOG_DIR: /tmp/quickbite-logs
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Start test database from database/Dockerfile
+        run: |
+          docker build -t quickbite-db:ci database
+          docker run -d --name testdb -p 5432:5432 \
+            -e POSTGRES_DB=$DB_NAME -e POSTGRES_USER=$DB_USER -e POSTGRES_PASSWORD=$DB_PASSWORD \
+            quickbite-db:ci
+          for i in $(seq 1 30); do
+            docker exec testdb pg_isready -h 127.0.0.1 -U $DB_USER -d $DB_NAME && break
+            sleep 2
+          done
+      - name: Run API tests
+        working-directory: backend
+        run: |
+          pip install -r requirements.txt -r requirements-dev.txt
+          python -m pytest tests -v --junitxml=../reports/api-tests.xml
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: api-test-results
+          path: reports/
+
+  # ---------------- Stage 2b: Selenium end-to-end tests ---------------------
+  e2e-tests:
+    name: "2b. Automated tests - Selenium E2E"
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Start full stack with Docker Compose
+        run: |
+          cp .env.example .env
+          docker compose up -d --build --wait
+          docker compose ps
+      - name: Run Selenium tests (headless Chrome)
+        env:
+          BASE_URL: http://localhost
+          ADMIN_KEY: admin-secret-123
+          SCREENSHOT_DIR: reports/screens
+        run: |
+          pip install -r tests/requirements.txt
+          python -m pytest tests -v --html=reports/selenium-report.html --self-contained-html
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: selenium-report
+          path: reports/
+      - name: Stop stack
+        if: always()
+        run: docker compose down -v
+
+  # ---------------- Stage 3: Build & push images to Docker Hub --------------
+  push:
+    name: "3. Docker build & push"
+    needs: [api-tests, e2e-tests]
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - { service: web, context: frontend }
+          - { service: api, context: backend }
+          - { service: db,  context: database }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - uses: docker/build-push-action@v6
+        with:
+          context: ${{ matrix.context }}
+          push: true
+          tags: |
+            ${{ env.IMAGE_PREFIX }}/quickbite-${{ matrix.service }}:latest
+            ${{ env.IMAGE_PREFIX }}/quickbite-${{ matrix.service }}:${{ github.sha }}
+
+  # ---------------- Stage 4: Deploy to Kubernetes (kind staging cluster) ----
+  deploy:
+    name: "4. Deploy to Kubernetes"
+    needs: push
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Create Kubernetes cluster (kind)
+        uses: helm/kind-action@v1
+        with:
+          cluster_name: quickbite-staging
+      - name: Create namespace and secret
+        run: |
+          kubectl apply -f k8s/00-namespace.yaml
+          kubectl -n quickbite create secret generic quickbite-secrets \
+            --from-literal=DB_NAME=quickbite \
+            --from-literal=DB_USER=quickbite \
+            --from-literal=DB_PASSWORD="$(openssl rand -hex 16)" \
+            --from-literal=ADMIN_KEY=admin-secret-123
+      - name: Apply manifests
+        run: kubectl apply -f k8s/
+      - name: Deploy the images built in this run
+        run: |
+          U=${{ env.IMAGE_PREFIX }}
+          kubectl -n quickbite set image deployment/db  db=$U/quickbite-db:${{ github.sha }}
+          kubectl -n quickbite set image deployment/api api=$U/quickbite-api:${{ github.sha }}
+          kubectl -n quickbite set image deployment/web web=$U/quickbite-web:${{ github.sha }}
+      - name: Wait for rollout
+        run: |
+          kubectl -n quickbite rollout status deployment/db  --timeout=180s
+          kubectl -n quickbite rollout status deployment/api --timeout=180s
+          kubectl -n quickbite rollout status deployment/web --timeout=180s
+          kubectl -n quickbite get pods,svc -o wide
+      - name: Smoke test (frontend -> backend -> database)
+        run: |
+          kubectl -n quickbite port-forward svc/web 8080:80 >/dev/null 2>&1 &
+          for i in $(seq 1 20); do curl -fs http://localhost:8080/health && break; sleep 3; done
+          curl -fs http://localhost:8080/health | grep '"status":"ok"'
+          curl -fs http://localhost:8080/api/restaurants | grep 'Karahi Junction'

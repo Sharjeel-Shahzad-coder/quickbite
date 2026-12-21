@@ -36,10 +36,10 @@ The AWS EC2/ALB/ASG setup from the mid-term is **not needed** for the final. Shu
    kubectl config use-context docker-desktop
    kubectl get nodes        # STATUS = Ready
    ```
-5. **Pick the Docker Hub user name used in this plan.** Everywhere below, `DOCKERHUB_USER` means your real Docker Hub username. After creating the files, replace it in every file at once:
+5. **Pick the Docker Hub user name used in this plan.** Everywhere below, `sharjeelch123` means your real Docker Hub username. After creating the files, replace it in every file at once:
    ```powershell
    $u = "your-dockerhub-username"
-   Get-ChildItem k8s\*.yaml, docker-compose.yml | ForEach-Object { (Get-Content $_) -replace 'DOCKERHUB_USER', $u | Set-Content -Encoding utf8 $_ }
+   Get-ChildItem k8s\*.yaml, docker-compose.yml | ForEach-Object { (Get-Content $_) -replace 'sharjeelch123', $u | Set-Content -Encoding utf8 $_ }
    ```
 6. Create the screenshots folder structure (see section 7):
    ```powershell
@@ -140,7 +140,7 @@ The backend Dockerfile stays as it is: multi-stage, non-root and with a HEALTHCH
 
 Changes from the mid-term version:
 - `db` is now **built** from `./database` (A1). The schema bind mount is removed.
-- Image names point to Docker Hub (`DOCKERHUB_USER/quickbite-*`) so the same tags can be pushed.
+- Image names point to Docker Hub (`sharjeelch123/quickbite-*`) so the same tags can be pushed.
 - A single **common network `quickbite-net`** connects all three services, as the paper asks. The two tier networks stay for isolation.
 - The `pgdata` named volume persists the database.
 
@@ -148,7 +148,7 @@ Changes from the mid-term version:
 services:
   db:
     build: ./database
-    image: DOCKERHUB_USER/quickbite-db:${TAG:-latest}
+    image: sharjeelch123/quickbite-db:${TAG:-latest}
     container_name: quickbite-db
     restart: unless-stopped
     environment:
@@ -166,7 +166,7 @@ services:
 
   api:
     build: ./backend
-    image: DOCKERHUB_USER/quickbite-api:${TAG:-latest}
+    image: sharjeelch123/quickbite-api:${TAG:-latest}
     container_name: quickbite-api
     restart: unless-stopped
     environment:
@@ -189,7 +189,7 @@ services:
 
   web:
     build: ./frontend
-    image: DOCKERHUB_USER/quickbite-web:${TAG:-latest}
+    image: sharjeelch123/quickbite-web:${TAG:-latest}
     container_name: quickbite-web
     restart: unless-stopped
     ports:
@@ -342,6 +342,11 @@ on:
     branches: [main]
   workflow_dispatch:
 
+# The Docker Hub username is not secret; keeping it as a plain value keeps the
+# image names readable in the logs (secrets are shown as ***).
+env:
+  IMAGE_PREFIX: sharjeelch123
+
 jobs:
   # ---------------- Stage 1: Build (frontend + backend + db) ----------------
   build:
@@ -459,8 +464,8 @@ jobs:
           context: ${{ matrix.context }}
           push: true
           tags: |
-            ${{ secrets.DOCKERHUB_USERNAME }}/quickbite-${{ matrix.service }}:latest
-            ${{ secrets.DOCKERHUB_USERNAME }}/quickbite-${{ matrix.service }}:${{ github.sha }}
+            ${{ env.IMAGE_PREFIX }}/quickbite-${{ matrix.service }}:latest
+            ${{ env.IMAGE_PREFIX }}/quickbite-${{ matrix.service }}:${{ github.sha }}
 
   # ---------------- Stage 4: Deploy to Kubernetes (kind staging cluster) ----
   deploy:
@@ -485,7 +490,7 @@ jobs:
         run: kubectl apply -f k8s/
       - name: Deploy the images built in this run
         run: |
-          U=${{ secrets.DOCKERHUB_USERNAME }}
+          U=${{ env.IMAGE_PREFIX }}
           kubectl -n quickbite set image deployment/db  db=$U/quickbite-db:${{ github.sha }}
           kubectl -n quickbite set image deployment/api api=$U/quickbite-api:${{ github.sha }}
           kubectl -n quickbite set image deployment/web web=$U/quickbite-web:${{ github.sha }}
@@ -578,7 +583,7 @@ spec:
     spec:
       containers:
         - name: db
-          image: DOCKERHUB_USER/quickbite-db:latest
+          image: sharjeelch123/quickbite-db:latest
           imagePullPolicy: Always
           ports: [{ containerPort: 5432 }]
           env:
@@ -633,7 +638,7 @@ spec:
     spec:
       containers:
         - name: api
-          image: DOCKERHUB_USER/quickbite-api:latest
+          image: sharjeelch123/quickbite-api:latest
           imagePullPolicy: Always
           ports: [{ containerPort: 5000 }]
           env:
@@ -687,7 +692,7 @@ spec:
     spec:
       containers:
         - name: web
-          image: DOCKERHUB_USER/quickbite-web:latest
+          image: sharjeelch123/quickbite-web:latest
           imagePullPolicy: Always
           ports: [{ containerPort: 80 }]
           readinessProbe:
@@ -717,62 +722,61 @@ spec:
 
 ### C1.5 Deploy to the local cluster
 
+**Do this only after the pipeline has pushed the images to Docker Hub** (Section B, stage 3). The pods pull `sharjeelch123/quickbite-*:latest` from Docker Hub.
+
 ```powershell
-docker compose down                     # free port 80 and resources (keeps the volume)
+docker compose down                  # free resources (keeps the pgdata volume)
+.\scripts\k8s_deploy.ps1
+```
+`scripts/k8s_deploy.ps1` does all of this:
+1. Switches to the `docker-desktop` context.
+2. Creates the `quickbite` namespace.
+3. Creates the secret `quickbite-secrets` from `.env`, so no password is ever written to `k8s/`.
+4. Runs `kubectl apply -f k8s/`.
+5. Waits for the db, api and web rollouts.
+6. Prints `get pods` and `get svc`, plus the links.
+
+Remove everything later with `.\scripts\k8s_deploy.ps1 -Delete`.
+
+The same steps by hand, if the examiner asks:
+```powershell
 kubectl config use-context docker-desktop
-kubectl get nodes
-
 kubectl apply -f k8s/00-namespace.yaml
-# Secret is created from the command line, so it is never committed to Git
 kubectl -n quickbite create secret generic quickbite-secrets `
-  --from-literal=DB_NAME=quickbite `
-  --from-literal=DB_USER=quickbite `
-  --from-literal=DB_PASSWORD='ChangeMe_Str0ng!' `
-  --from-literal=ADMIN_KEY='admin-secret-123'
-
+  --from-literal=DB_NAME=quickbite --from-literal=DB_USER=quickbite `
+  --from-literal=DB_PASSWORD='<from .env>' --from-literal=ADMIN_KEY='<from .env>'
 kubectl apply -f k8s/
-kubectl -n quickbite rollout status deployment/db
 kubectl -n quickbite rollout status deployment/api
-kubectl -n quickbite rollout status deployment/web
 ```
 
 ### C1.6 Expose on a local IP and give a reachable link
 
-1. Find the laptop's LAN IP: `ipconfig` → *Wireless LAN adapter Wi-Fi → IPv4 Address* (for example `192.168.1.23`).
-2. Docker Desktop publishes NodePorts on the host, so the app is at
-   - **http://localhost:30080**
-   - **http://<IPv4>:30080** (from the same laptop, or from a phone on the same Wi-Fi)
-3. If the LAN IP link does not open from another device, allow the port in Windows Firewall (PowerShell **as Administrator**):
-   ```powershell
-   New-NetFirewallRule -DisplayName "QuickBite K8s 30080" -Direction Inbound -Protocol TCP -LocalPort 30080 -Action Allow
-   ```
-   If it still does not open, use this fallback:
-   ```powershell
-   kubectl -n quickbite port-forward --address 0.0.0.0 svc/web 8080:80
-   # link: http://<IPv4>:8080
-   ```
-4. Write the final link in the report, for example `http://192.168.1.23:30080`.
+- Local IP of this laptop (Wi-Fi): **192.168.18.28** (tested on 21-12-2026). Check it again with `ipconfig` on exam day, because it changes if you change network.
+- **http://localhost:30080**
+- **http://192.168.18.28:30080** ← the reachable link for the report (tested: HTTP 200)
+- If a phone or another laptop on the same Wi-Fi cannot open it, allow the port (PowerShell **as Administrator**):
+  ```powershell
+  New-NetFirewallRule -DisplayName "QuickBite K8s 30080" -Direction Inbound -Protocol TCP -LocalPort 30080 -Action Allow
+  ```
+  Fallback: `kubectl -n quickbite port-forward --address 0.0.0.0 svc/web 8080:80`, then use `http://192.168.18.28:8080`.
 
 ### C2. Deployment verification
 
 ```powershell
-kubectl get nodes -o wide
-kubectl -n quickbite get pods -o wide            # all Running, READY 1/1
-kubectl -n quickbite get svc                     # db, api (ClusterIP), web (NodePort 30080)
-kubectl -n quickbite get deploy,pvc
-kubectl -n quickbite describe pod -l tier=backend | Select-String "Image:"   # pulled from Docker Hub
-
-# Frontend -> Backend: from inside a web pod, call the api Service by name
-$web = kubectl -n quickbite get pod -l tier=frontend -o jsonpath="{.items[0].metadata.name}"
-kubectl -n quickbite exec $web -- wget -qO- http://api:5000/health
-curl.exe http://localhost:30080/api/restaurants      # through Nginx to the API
-
-# Backend -> Database
-$api = kubectl -n quickbite get pod -l tier=backend -o jsonpath="{.items[0].metadata.name}"
-kubectl -n quickbite logs $api --tail=20
-$db = kubectl -n quickbite get pod -l tier=database -o jsonpath="{.items[0].metadata.name}"
-kubectl -n quickbite exec $db -- psql -U quickbite -d quickbite -c "SELECT id, customer_name, status FROM orders ORDER BY id DESC LIMIT 5;"
+.\scripts\k8s_verify.ps1
 ```
+It prints 8 numbered blocks. Take one screenshot per block (or group them):
+| Block | Shows |
+|---|---|
+| 1 | Cluster node Ready |
+| 2 | **All pods Running, 1/1** |
+| 3 | **Services**: db and api (ClusterIP), web (NodePort 80:30080) |
+| 4 | Deployments 1/1, 2/2, 2/2 and PVC `pgdata` Bound |
+| 5 | Every pod uses an image `sharjeelch123/quickbite-*` from Docker Hub |
+| 6 | **Frontend → Backend**: web pod calls `http://api:5000/health`, and `/api/restaurants` through Nginx |
+| 7 | **Backend → Database**: the api pod connects to host `db`, and the latest orders are read in the db pod |
+| 8 | `/health` answered by different api pods (load balancing) |
+
 Then place an order in the browser at the local IP link and run the `psql` query again. The new order row proves **browser → web → api → db**.
 
 Extra checks worth showing:
@@ -787,10 +791,10 @@ Extra checks worth showing:
 | `C01_k8s_enabled_docker_desktop.png` | Docker Desktop → Kubernetes running |
 | `C02_kubectl_get_nodes.png` | `kubectl get nodes -o wide` → Ready |
 | `C03_manifests.png` | `k8s/` files open (one or more shots) |
-| `C04_kubectl_apply.png` | `kubectl apply -f k8s/` output with all objects created |
+| `C04_kubectl_apply.png` | `k8s_deploy.ps1` output: namespace, secret and all objects created, rollouts finished |
 | `C05_kubectl_get_pods.png` | **`kubectl get pods -o wide`, all Running** ← required |
 | `C06_kubectl_get_svc.png` | **`kubectl get svc`, with web NodePort 30080** ← required |
-| `C07_images_from_dockerhub.png` | `describe pod` showing `Image: <user>/quickbite-*` and the *Pulled* events |
+| `C07_images_from_dockerhub.png` | Block 5 of `k8s_verify.ps1` (images `sharjeelch123/quickbite-*`), optionally `kubectl -n quickbite describe pod -l tier=backend` *Pulled* events |
 | `C08_ipconfig_local_ip.png` | `ipconfig` with the IPv4 address |
 | `C09_app_on_local_ip.png` | **Browser at `http://<IPv4>:30080` showing the app** ← required |
 | `C10_frontend_to_backend.png` | `wget http://api:5000/health` from the web pod, and `/api/restaurants` through 30080 |
@@ -877,7 +881,7 @@ $env:BASE_URL="http://localhost"; $env:ADMIN_KEY="admin-secret-123"
 pytest tests -v --html=reports/report-compose.html --self-contained-html
 
 # 2) Against Kubernetes (local IP link) – main run for Section D
-$env:BASE_URL="http://<IPv4>:30080"
+$env:BASE_URL="http://192.168.18.28:30080"
 pytest tests -v --html=reports/report-k8s.html --self-contained-html
 ```
 Selenium also runs automatically in CI (stage 2b).
@@ -966,7 +970,7 @@ Be ready to explain:
 |---|---|---|---|
 | 1 | Prerequisites: Docker Hub token, GitHub secrets, enable K8s, screenshots folders | 1 | 10 min |
 | 2 | `database/` Dockerfile, move schema, LOG_DIR change, frontend `.dockerignore` | A1 | 5 min |
-| 3 | Update `docker-compose.yml`, replace `DOCKERHUB_USER`, build, up, verify, screenshots A | A2 | 10 min |
+| 3 | Update `docker-compose.yml`, replace `sharjeelch123`, build, up, verify, screenshots A | A2 | 10 min |
 | 4 | Add Selenium tests 07–09 and the screenshot fixture, run against Compose | D | 10 min |
 | 5 | Add `backend/tests`, `requirements-dev.txt`, `ci-cd.yml` | B1 | 10 min |
 | 6 | Push branch → PR run → merge → push run with all stages green, Docker Hub check, screenshots B | B2 | 15 min |

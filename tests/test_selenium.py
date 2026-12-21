@@ -3,6 +3,7 @@
 Run against the AWS Load Balancer:
     BASE_URL=http://<alb-dns-name> pytest tests -v --html=reports/report.html --self-contained-html
 """
+import json
 import os
 import time
 
@@ -226,3 +227,36 @@ def test_06_health_endpoint(driver):
     driver.get(BASE_URL + "/health")
     wait(driver).until(lambda d: '"status":"ok"' in d.page_source.replace(" ", ""))
     assert '"status":"ok"' in driver.page_source.replace(" ", "")
+
+
+def test_07_navigation_links_work(driver):
+    driver.get(BASE_URL + "/index.html")
+    safe_click(driver, wait(driver).until(
+        EC.element_to_be_clickable((By.CSS_SELECTOR, '#nav-links a[data-nav="track"]'))))
+    wait(driver).until(EC.url_contains("track.html"))
+    safe_click(driver, wait(driver).until(
+        EC.element_to_be_clickable((By.CSS_SELECTOR, '#nav-links a[data-nav="admin"]'))))
+    wait(driver).until(EC.url_contains("admin.html"))
+    safe_click(driver, driver.find_element(By.ID, "cart-link"))
+    wait(driver).until(EC.url_contains("cart.html"))
+
+
+def test_08_api_response_through_frontend(driver):
+    driver.get(BASE_URL + "/api/restaurants")
+    body = wait(driver).until(EC.presence_of_element_located((By.TAG_NAME, "body"))).text
+    data = json.loads(body)
+    assert len(data) >= 4
+    assert {"id", "name", "cuisine"} <= set(data[0])
+
+
+def test_09_search_filters_restaurants(driver):
+    driver.get(BASE_URL + "/index.html")
+    wait(driver).until(EC.presence_of_element_located((By.CSS_SELECTOR, "#restaurant-list .restaurant-card")))
+    box = driver.find_element(By.ID, "search")
+    box.clear()
+    box.send_keys("Karahi")
+    wait(driver).until(lambda d: len(d.find_elements(By.CSS_SELECTOR, "#restaurant-list .restaurant-card")) == 1)
+    assert "Karahi Junction" in driver.find_element(By.ID, "restaurant-list").text
+    box.clear()
+    box.send_keys("zzzz-no-match")
+    wait(driver).until(lambda d: "No matches" in d.find_element(By.ID, "restaurant-list").text)
