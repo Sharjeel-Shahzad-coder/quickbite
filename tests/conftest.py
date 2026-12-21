@@ -18,3 +18,13 @@ def pytest_runtest_makereport(item, call):
                 f.write(drv.current_url + "\n\n")
                 f.write(drv.find_element("tag name", "body").text)
             print(f"\nSaved failure screenshot: {base}.png")
+
+@pytest.fixture(autouse=True)
+def _screenshot_after_each_test(request):
+    """Save a browser screenshot after every test (evidence for the report)."""
+    yield
+    drv = request.node.funcargs.get("driver")
+    if drv:
+        folder = os.getenv("SCREENSHOT_DIR", os.path.join("screenshots", "D-selenium"))
+        os.makedirs(folder, exist_ok=True)
+        drv.save_screenshot(os.path.join(folder, request.node.name + ".png"))

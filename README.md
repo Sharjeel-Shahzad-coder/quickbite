@@ -1,6 +1,8 @@
 # QuickBite - Food Delivery System (DevOps Lab Project)
 
-A multi-page food ordering app deployed with Docker Compose on AWS EC2, behind an Application Load Balancer and Auto Scaling Group, and tested with Selenium.
+![CI/CD](https://github.com/Sharjeel-Shahzad-coder/quickbite/actions/workflows/ci-cd.yml/badge.svg)
+
+A multi-page food ordering app (Nginx frontend, Flask API, PostgreSQL). Mid-term: Docker Compose on AWS EC2 behind an ALB and Auto Scaling Group. Final term: three Dockerfiles, a GitHub Actions CI/CD pipeline, Docker Hub images, Kubernetes on Docker Desktop, and Selenium tests.
 
 **Pages:** Restaurants, Menu, Cart + checkout, Order tracking (live status), Kitchen admin (stats + status updates).
 
@@ -14,11 +16,14 @@ Selenium (pytest) -> ALB DNS name
 | Folder | Contents |
 |---|---|
 | `frontend/` | HTML/CSS/JS pages, Nginx config and Dockerfile |
-| `backend/` | Flask REST API, multi-stage Dockerfile, `schema.sql` (tables + seed data) |
-| `docker-compose.yml` | web, api, db; two networks; named volumes `pgdata` and `applogs` |
-| `tests/` | Selenium + pytest tests |
+| `backend/` | Flask REST API, multi-stage Dockerfile, API tests in `backend/tests/` |
+| `database/` | PostgreSQL 16 Dockerfile with `schema.sql` (tables + seed data) built in |
+| `docker-compose.yml` | web, api, db; common network `quickbite-net`; named volumes `pgdata` and `applogs` |
+| `.github/workflows/ci-cd.yml` | CI/CD: build, API + Selenium tests, push to Docker Hub, deploy to Kubernetes |
+| `k8s/` | Kubernetes manifests: namespace, db (PVC), api (2 replicas), web (NodePort 30080) |
+| `tests/` | Selenium + pytest tests (9 tests) |
 | `aws/user-data.sh` | Launch Template bootstrap script |
-| `scripts/` | Linux setup, DB backup (cron), volume persistence demo |
+| `scripts/` | Linux setup, DB backup (cron), volume demo, `k8s_deploy.ps1` and `k8s_verify.ps1` |
 
 ## 1. Run locally (Task 3 and 5)
 ```bash
@@ -56,7 +61,25 @@ pip install -r tests/requirements.txt
 BASE_URL=http://<ALB-DNS-name> pytest tests -v --html=reports/report.html --self-contained-html
 ```
 Needs Chrome installed on the machine running the tests (your laptop is fine). Set `ADMIN_KEY` if you changed it.
-Tests cover: home page, cart badge, checkout, order tracking, admin status change, health endpoint.
+Tests cover: home page, cart badge, checkout, order tracking, admin status change, health endpoint, navigation links, API response through the frontend, search filter. A screenshot of each test is saved to `screenshots/D-selenium/` (set `SCREENSHOT_DIR` to change it).
+
+## 6. CI/CD pipeline (GitHub Actions)
+`.github/workflows/ci-cd.yml` runs on every push and pull request to `main`:
+1. **Build:** compile the backend, build the web, api and db images, and check the Nginx config.
+2. **Tests:** (a) API tests with pytest against a real database, (b) Selenium end-to-end tests against the Compose stack.
+3. **Push:** push `sharjeelch123/quickbite-{web,api,db}` to Docker Hub with the tags `latest` and the commit SHA. This stage is skipped for pull requests.
+4. **Deploy:** create a kind Kubernetes staging cluster, deploy the new images, and smoke-test `/health` and `/api/restaurants`.
+
+The pipeline needs the repository secrets `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN`.
+
+## 7. Kubernetes on Docker Desktop
+Turn on Kubernetes in Docker Desktop, then run:
+```powershell
+.\scripts\k8s_deploy.ps1      # secret from .env + kubectl apply -f k8s/ + wait + links
+.\scripts\k8s_verify.ps1      # pods, services, frontend->backend, backend->database
+.\scripts\k8s_deploy.ps1 -Delete
+```
+The app is at `http://localhost:30080` and at `http://<your-IPv4>:30080` on the local network.
 
 ## Evidence checklist (screenshots)
 ALB + target group healthy, ASG settings and activity, `docker ps`/`docker images`, Dockerfile + compose in editor, volume demo output, Linux commands, Selenium pytest output and HTML report.
